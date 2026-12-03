@@ -100,7 +100,11 @@ export async function holdSeats(
       const validSeats = await tx.seat.count({
         where: {
           id: { in: requested },
-          section: { venueId: event.venueId, priceTiers: { some: { eventId } } },
+          section: {
+            venueId: event.venueId,
+            OR: [{ eventId: null }, { eventId }],
+            priceTiers: { some: { eventId } },
+          },
         },
       });
       if (validSeats !== requested.length) {

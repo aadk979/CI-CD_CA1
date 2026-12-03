@@ -11,6 +11,8 @@ export const QUEUE_NAMES = {
   waitingRoom: 'waiting-room',
   /** Transactional email, sent off the request path so checkout never waits on it. */
   email: 'email',
+  /** Reconcile cancellation requests and their partial Stripe refunds. */
+  refunds: 'refunds',
 } as const;
 
 export type QueueName = (typeof QUEUE_NAMES)[keyof typeof QUEUE_NAMES];
@@ -21,6 +23,7 @@ export const JOB_NAMES = {
   sweepHolds: 'sweep-holds',
   admitQueue: 'admit-queue',
   sendOrderConfirmation: 'send-order-confirmation',
+  reconcileRefunds: 'reconcile-refunds',
 } as const;
 
 export function createQueue(name: QueueName, connection: ConnectionOptions): Queue {

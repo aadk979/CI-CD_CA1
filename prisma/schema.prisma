@@ -2,8 +2,9 @@
 // Connection URL lives in prisma.config.ts (Prisma 7 convention).
 
 generator client {
-  provider = "prisma-client"
-  output   = "../src/generated/prisma"
+  provider        = "prisma-client"
+  output          = "../src/generated/prisma"
+  previewFeatures = ["partialIndexes"]
 }
 
 datasource db {
@@ -26,6 +27,9 @@ model Section {
   id         String      @id @default(cuid())
   venueId    String
   venue      Venue       @relation(fields: [venueId], references: [id], onDelete: Cascade)
+  /// Null for the shared venue map. Event-specific sections use seat numbers as grid columns.
+  eventId    String?
+  event      Event?      @relation(fields: [eventId], references: [id], onDelete: Cascade)
   /// Short stable code shown on tickets, e.g. "FLR". Unique per venue.
   code       String
   name       String
@@ -34,6 +38,7 @@ model Section {
   priceTiers PriceTier[]
 
   @@unique([venueId, code])
+  @@index([eventId])
 }
 
 /// A physical seat. Per-event availability (holds, sales) is tracked separately.
@@ -76,23 +81,24 @@ enum EventStatus {
 }
 
 model Event {
-  id           String            @id @default(cuid())
-  slug         String            @unique
-  title        String
-  description  String?
-  startsAt     DateTime
-  status       EventStatus       @default(DRAFT)
+  id             String            @id @default(cuid())
+  slug           String            @unique
+  title          String
+  description    String?
+  startsAt       DateTime
+  status         EventStatus       @default(DRAFT)
   /// High-demand on-sale: fans queue in a virtual waiting room and are admitted in
   /// batches before they can pick seats (SCRUM-34/35/36).
-  waitingRoom  Boolean           @default(false)
-  venueId      String
-  venue        Venue             @relation(fields: [venueId], references: [id])
-  priceTiers   PriceTier[]
-  reservations SeatReservation[]
-  orders       Order[]
-  tickets      Ticket[]
-  createdAt    DateTime          @default(now())
-  updatedAt    DateTime          @updatedAt
+  waitingRoom    Boolean           @default(false)
+  venueId        String
+  venue          Venue             @relation(fields: [venueId], references: [id])
+  priceTiers     PriceTier[]
+  layoutSections Section[]
+  reservations   SeatReservation[]
+  orders         Order[]
+  tickets        Ticket[]
+  createdAt      DateTime          @default(now())
+  updatedAt      DateTime          @updatedAt
 
   @@index([startsAt])
 }
@@ -151,18 +157,24 @@ model Order {
 /// One seat bought in an order. Price and tier are copied at purchase time, so a later
 /// price change never alters what the fan paid.
 model Ticket {
-  id         String @id @default(cuid())
-  orderId    String
-  order      Order  @relation(fields: [orderId], references: [id], onDelete: Cascade)
-  eventId    String
-  event      Event  @relation(fields: [eventId], references: [id], onDelete: Cascade)
-  seatId     String
-  seat       Seat   @relation(fields: [seatId], references: [id], onDelete: Cascade)
-  tierName   String
-  priceCents Int
+  id                      String    @id @default(cuid())
+  orderId                 String
+  order                   Order     @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  eventId                 String
+  event                   Event     @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  seatId                  String
+  seat                    Seat      @relation(fields: [seatId], references: [id], onDelete: Cascade)
+  tierName                String
+  priceCents              Int
+  cancellationRequestedAt DateTime?
+  refundCheckedAt         DateTime?
+  refundRef               String?   @unique
+  refundFailedAt          DateTime?
+  cancelledAt             DateTime?
 
-  /// A seat can be sold once per event (backs up the SeatReservation guarantee).
-  @@unique([eventId, seatId])
+  /// Keep cancelled tickets as order history while allowing their seats to be sold again.
+  @@unique([eventId, seatId], map: "Ticket_active_eventId_seatId_key", where: { cancelledAt: null })
+  @@index([refundCheckedAt, cancellationRequestedAt], map: "Ticket_pending_refund_idx", where: raw("\"cancellationRequestedAt\" IS NOT NULL AND \"cancelledAt\" IS NULL AND \"refundFailedAt\" IS NULL"))
   @@index([orderId])
 }
 

@@ -4,10 +4,66 @@ import {
   createPaymentIntent,
   refundOwnedPayment,
   refundPayment,
+  settleTicketRefund,
   verifyPayment,
 } from '@/lib/payments';
 
 const EXPECTED = { amountCents: 13600, currency: 'SGD', userId: 'ada', eventId: 'evt' };
+
+describe('ticket refunds', () => {
+  const request = {
+    ticketId: 'ticket1',
+    paymentRef: 'pi_1',
+    amountCents: 2500,
+    currency: 'SGD',
+    requestedAt: new Date('2026-12-01T08:00:00Z'),
+    now: new Date('2026-12-01T09:00:00Z'),
+    refundRef: null,
+  };
+  const response = {
+    id: 're_1',
+    payment_intent: 'pi_1',
+    amount: 2500,
+    currency: 'sgd',
+    metadata: { tixqueue_ticket_id: 'ticket1' },
+    status: 'succeeded',
+  };
+  const stripeFor = (refunds: object) => ({ refunds }) as unknown as Stripe;
+
+  it('issues only the ticket amount with a stable idempotency key', async () => {
+    const create = vi.fn(async () => response);
+    const stripe = stripeFor({ create });
+    expect(await settleTicketRefund(request, stripe)).toEqual({ id: 're_1', status: 'succeeded' });
+    expect(create).toHaveBeenCalledWith(
+      { payment_intent: 'pi_1', amount: 2500, metadata: response.metadata },
+      expect.objectContaining({ idempotencyKey: 'cancel-ticket-ticket1' }),
+    );
+  });
+
+  it('looks up a recorded refund and rejects a response for the wrong amount', async () => {
+    const retrieve = vi.fn(async () => ({ ...response, amount: 1200 }));
+    const create = vi.fn();
+    const stripe = stripeFor({ retrieve, create });
+    await expect(settleTicketRefund({ ...request, refundRef: 're_1' }, stripe)).rejects.toThrow(
+      'does not match',
+    );
+    expect(retrieve).toHaveBeenCalledWith('re_1', {}, expect.anything());
+    expect(create).not.toHaveBeenCalled();
+  });
+
+  it('reconciles an old request through existing refunds and does not create another one', async () => {
+    const create = vi.fn();
+    const list = vi.fn(async function* () {
+      yield response;
+    });
+    const stripe = stripeFor({ create, list });
+    expect(
+      await settleTicketRefund({ ...request, now: new Date('2026-12-03T09:00:00Z') }, stripe),
+    ).toEqual({ id: 're_1', status: 'succeeded' });
+    expect(list).toHaveBeenCalledWith({ payment_intent: 'pi_1', limit: 100 }, expect.anything());
+    expect(create).not.toHaveBeenCalled();
+  });
+});
 
 function fakeStripe(intent?: Partial<Stripe.PaymentIntent> | Error) {
   const retrieve = vi.fn(async () => {

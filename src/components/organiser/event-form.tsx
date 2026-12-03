@@ -5,7 +5,14 @@ import { createEventAction, type CreateEventState } from '@/app/actions/organise
 import { FormError, FormField, SubmitButton } from '@/components/auth/form-field';
 import { input } from '@/components/ui/styles';
 import { DESCRIPTION_MAX, TIER_NAME_MAX, TITLE_MAX } from '@/lib/config';
+import {
+  isLayoutPreset,
+  LAYOUT_PRESETS,
+  type EventLayout,
+  type LayoutMode,
+} from '@/lib/event-layout';
 import type { VenueOption } from '@/lib/organiser';
+import { LayoutGrid } from './layout-grid';
 
 const initialState: CreateEventState = {};
 
@@ -18,7 +25,24 @@ const inputClass = input;
 export function EventForm({ venues, minStartsAt }: { venues: VenueOption[]; minStartsAt: string }) {
   const [state, action, pending] = useActionState(createEventAction, initialState);
   const [venueId, setVenueId] = useState(state.values?.venueId || venues[0]?.id || '');
+  const [layoutMode, setLayoutMode] = useState<LayoutMode>('venue');
+  const [custom, setCustom] = useState<EventLayout>({
+    sections: [{ id: 'floor', name: 'Floor' }],
+    seats: [],
+  });
+  const layout =
+    layoutMode === 'custom'
+      ? custom
+      : isLayoutPreset(layoutMode)
+        ? LAYOUT_PRESETS[layoutMode].layout
+        : null;
   const venue = venues.find((v) => v.id === venueId);
+  const pricedSections = layout
+    ? layout.sections.map((section) => ({
+        ...section,
+        seats: layout.seats.filter((seat) => seat.sectionId === section.id).length,
+      }))
+    : venue?.sections;
   const errors = state.fieldErrors ?? {};
   const value = (name: string) => state.values?.[name];
 
@@ -94,14 +118,64 @@ export function EventForm({ venues, minStartsAt }: { venues: VenueOption[]; minS
         )}
       </div>
 
+      <fieldset className="border-hairline bg-surface-2/50 rounded-card flex min-w-0 flex-col gap-4 border p-5">
+        <legend className="text-ink px-1 text-sm font-semibold">Seating layout</legend>
+        <input type="hidden" name="layoutMode" value={layoutMode} />
+        {layoutMode === 'custom' && (
+          <input type="hidden" name="layoutData" value={JSON.stringify(custom)} />
+        )}
+        <div className="flex flex-col gap-1.5">
+          <label htmlFor="field-layout" className="text-ink text-sm font-medium">
+            Layout
+          </label>
+          <select
+            id="field-layout"
+            className={inputClass}
+            value={layoutMode}
+            onChange={(event) => setLayoutMode(event.target.value as LayoutMode)}
+          >
+            <option value="venue">Use the venue’s existing seats</option>
+            {Object.entries(LAYOUT_PRESETS).map(([mode, preset]) => (
+              <option key={mode} value={mode}>
+                {preset.label}
+              </option>
+            ))}
+            <option value="custom">Custom layout</option>
+          </select>
+        </div>
+        <FormError message={errors.layout} />
+        {layout && (
+          <LayoutGrid
+            key={layoutMode}
+            layout={layout}
+            onChange={layoutMode === 'custom' ? setCustom : undefined}
+          />
+        )}
+        {isLayoutPreset(layoutMode) && (
+          <button
+            type="button"
+            className="text-violet-soft self-start text-sm font-medium hover:underline"
+            onClick={() => {
+              setCustom(LAYOUT_PRESETS[layoutMode].layout);
+              setLayoutMode('custom');
+            }}
+          >
+            Customize this preset
+          </button>
+        )}
+      </fieldset>
+
       <fieldset className="border-hairline bg-surface-2/50 rounded-card flex flex-col gap-4 border p-5">
         <legend className="text-ink px-1 text-sm font-semibold">Prices</legend>
         <p className="text-muted text-sm">
           Price each section in S$. Leave a price blank to keep that section off sale.
         </p>
         <FormError message={errors.prices} />
-        {venue?.sections.map((section) => (
-          <div key={section.id} className="grid gap-3 sm:grid-cols-[1fr_1fr]">
+        {pricedSections?.map((section) => (
+          <div
+            key={`${venueId}-${layoutMode}-${section.id}`}
+            className="grid gap-3 sm:grid-cols-[1fr_1fr]"
+          >
             <FormField
               name={`price.${section.id}`}
               label={`${section.name} price`}

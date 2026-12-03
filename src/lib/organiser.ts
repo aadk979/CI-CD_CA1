@@ -2,6 +2,7 @@ import type { PrismaClient } from '@/generated/prisma/client';
 import type { UserRole } from './account';
 import { isUniqueViolation } from './holds';
 import { slugify, type EventFieldErrors, type EventFormData } from './event-form';
+import { rowLabel } from './seating';
 
 /**
  * Organiser back office (SCRUM-28): create events as drafts, then publish them for sale.
@@ -25,6 +26,7 @@ export async function listVenues(prisma: PrismaClient): Promise<VenueOption[]> {
       name: true,
       city: true,
       sections: {
+        where: { eventId: null },
         orderBy: [{ sortOrder: 'asc' }, { code: 'asc' }],
         select: { id: true, code: true, name: true, _count: { select: { seats: true } } },
       },
@@ -59,11 +61,13 @@ export async function createEvent(
 ): Promise<CreateEventResult> {
   const venue = await prisma.venue.findUnique({
     where: { id: data.venueId },
-    select: { sections: { select: { id: true, name: true } } },
+    select: { sections: { where: { eventId: null }, select: { id: true, name: true } } },
   });
   if (!venue) return { ok: false, fieldErrors: { venueId: 'Choose a venue' } };
 
-  const sectionNames = new Map(venue.sections.map((s) => [s.id, s.name]));
+  const sectionNames = new Map(
+    (data.layout?.sections ?? venue.sections).map((s) => [s.id, s.name]),
+  );
   const foreign = data.prices.find((p) => !sectionNames.has(p.sectionId));
   if (foreign) {
     return { ok: false, fieldErrors: { prices: 'Prices must be for sections of this venue' } };
@@ -75,24 +79,54 @@ export async function createEvent(
   for (let attempt = 0; ; attempt++) {
     const slug = await freeSlug(prisma, base);
     try {
-      const event = await prisma.event.create({
-        data: {
-          slug,
-          title: data.title,
-          description: data.description,
-          startsAt: data.startsAt,
-          waitingRoom: data.waitingRoom,
-          status: 'DRAFT',
-          venueId: data.venueId,
-          priceTiers: {
-            create: data.prices.map((p) => ({
-              sectionId: p.sectionId,
-              name: p.tierName ?? sectionNames.get(p.sectionId)!,
-              priceCents: p.priceCents,
-            })),
+      const event = await prisma.$transaction(async (tx) => {
+        const draft = await tx.event.create({
+          data: {
+            slug,
+            title: data.title,
+            description: data.description,
+            startsAt: data.startsAt,
+            waitingRoom: data.waitingRoom,
+            status: 'DRAFT',
+            venueId: data.venueId,
           },
-        },
-        select: { id: true, slug: true },
+          select: { id: true, slug: true },
+        });
+
+        const layoutSectionIds = new Map<string, string>();
+        if (data.layout) {
+          const { sections, seats } = data.layout;
+          for (const [sortOrder, section] of sections.entries()) {
+            const created = await tx.section.create({
+              data: {
+                venueId: data.venueId,
+                eventId: draft.id,
+                code: `${draft.id}-${section.id}`,
+                name: section.name,
+                sortOrder,
+                seats: {
+                  createMany: {
+                    data: seats
+                      .filter((seat) => seat.sectionId === section.id)
+                      .map(({ x, y }) => ({ row: rowLabel(y), number: x + 1 })),
+                  },
+                },
+              },
+              select: { id: true },
+            });
+            layoutSectionIds.set(section.id, created.id);
+          }
+        }
+
+        await tx.priceTier.createMany({
+          data: data.prices.map((price) => ({
+            eventId: draft.id,
+            sectionId: layoutSectionIds.get(price.sectionId) ?? price.sectionId,
+            name: price.tierName ?? sectionNames.get(price.sectionId)!,
+            priceCents: price.priceCents,
+          })),
+        });
+        return draft;
       });
       return { ok: true, event };
     } catch (err) {
@@ -158,7 +192,7 @@ export async function listOrganiserEvents(prisma: PrismaClient): Promise<Organis
       status: true,
       waitingRoom: true,
       venue: { select: { name: true } },
-      _count: { select: { priceTiers: true, tickets: true } },
+      _count: { select: { priceTiers: true, tickets: { where: { cancelledAt: null } } } },
     },
   });
   return events.map(({ venue, _count, ...e }) => ({

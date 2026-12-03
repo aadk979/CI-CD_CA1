@@ -3,15 +3,20 @@ import Link from 'next/link';
 import { redirect } from 'next/navigation';
 import { Suspense } from 'react';
 import { TicketReveal } from '@/components/motion/ticket-reveal';
+import { CancelTicket, RefreshPendingTickets } from '@/components/tickets/cancel-ticket';
 import { PageHeading, PageShell } from '@/components/ui/page';
 import { badge, badgeTone, button, card, notice } from '@/components/ui/styles';
 import { getPrisma } from '@/lib/db';
 import { formatEventDate, formatPrice } from '@/lib/format';
-import { listOrders } from '@/lib/orders';
+import { listOrders, type OrderSummary } from '@/lib/orders';
+import { cancellationDeadline } from '@/lib/ticket-cancellations';
 import { ticketQrDataUri } from '@/lib/ticket-qr';
 import { getCurrentUser } from '@/server/session';
 
 export const metadata: Metadata = { title: 'My tickets' };
+
+const refundPending = (ticket: OrderSummary['tickets'][number]) =>
+  !!ticket.cancellationRequestedAt && !ticket.cancelledAt && !ticket.refundFailedAt;
 
 async function MyTickets({ searchParams }: Pick<PageProps<'/tickets'>, 'searchParams'>) {
   const user = await getCurrentUser();
@@ -23,17 +28,20 @@ async function MyTickets({ searchParams }: Pick<PageProps<'/tickets'>, 'searchPa
     searchParams,
   ]);
   const confirmed = orders.find((o) => o.id === justPaid);
+  const now = new Date();
+  const tickets = orders.flatMap((order) => order.tickets);
   const qrCodes = new Map(
     await Promise.all(
-      orders
-        .flatMap((o) => o.tickets)
+      tickets
+        .filter((ticket) => !ticket.cancelledAt && !refundPending(ticket))
         .map(async (t) => [t.id, await ticketQrDataUri(t.id)] as const),
     ),
   );
 
   return (
     <>
-      {confirmed && (
+      {tickets.some(refundPending) && <RefreshPendingTickets />}
+      {confirmed && confirmed.tickets.every((ticket) => !ticket.cancellationRequestedAt) && (
         <p role="status" className={`${notice.success} animate-fade-up mb-8`}>
           Payment successful. Your {confirmed.tickets.length} ticket
           {confirmed.tickets.length === 1 ? '' : 's'} for {confirmed.event.title}{' '}
@@ -74,7 +82,13 @@ async function MyTickets({ searchParams }: Pick<PageProps<'/tickets'>, 'searchPa
                   </p>
                 </div>
                 <div className="flex items-center gap-3">
-                  <span className={`${badge} ${badgeTone.success}`}>Paid</span>
+                  {order.tickets.every((ticket) => ticket.cancelledAt) ? (
+                    <span className={`${badge} ${badgeTone.neutral}`}>Cancelled</span>
+                  ) : order.tickets.some((ticket) => ticket.cancelledAt) ? (
+                    <span className={`${badge} ${badgeTone.neutral}`}>Partially cancelled</span>
+                  ) : (
+                    <span className={`${badge} ${badgeTone.success}`}>Paid</span>
+                  )}
                   <span className="font-display text-ink text-xl font-semibold tabular-nums">
                     {formatPrice(order.totalCents, order.currency)}
                   </span>
@@ -82,41 +96,83 @@ async function MyTickets({ searchParams }: Pick<PageProps<'/tickets'>, 'searchPa
               </div>
 
               <ul className="grid gap-4 px-6 pb-6 sm:grid-cols-2 lg:grid-cols-3" aria-label="Seats">
-                {order.tickets.map((t) => (
-                  <li
-                    key={t.id}
-                    className="border-hairline bg-surface-2 rounded-card relative flex items-center gap-4 border p-4"
-                    data-testid="ticket"
-                  >
-                    {/* Ticket-stub notches. */}
-                    <span
-                      className="bg-surface absolute top-1/2 -left-2 h-4 w-4 -translate-y-1/2 rounded-full"
-                      aria-hidden
-                    />
-                    <span
-                      className="bg-surface absolute top-1/2 -right-2 h-4 w-4 -translate-y-1/2 rounded-full"
-                      aria-hidden
-                    />
-                    {/* White tile so the code scans on the dark theme. */}
-                    {/* eslint-disable-next-line @next/next/no-img-element -- inline SVG data URI */}
-                    <img
-                      src={qrCodes.get(t.id)}
-                      alt={`QR code for ${t.section}, row ${t.row}, seat ${t.number}`}
-                      width={96}
-                      height={96}
-                      className="rounded-btn shrink-0 bg-white p-1"
-                    />
-                    <span className="border-hairline-strong flex flex-col gap-1 border-l border-dashed pl-4 text-sm">
-                      <span className="text-muted text-xs font-semibold tracking-[0.14em] uppercase">
-                        Admit one
-                      </span>
-                      <span className="text-ink font-semibold">
-                        {t.section} · Row {t.row} · Seat {t.number}
-                      </span>
-                      <span className="text-muted">{t.tierName}</span>
-                    </span>
-                  </li>
-                ))}
+                {order.tickets.map((t) => {
+                  const qrCode = qrCodes.get(t.id);
+                  const deadline = cancellationDeadline(order.createdAt);
+                  return (
+                    <li
+                      key={t.id}
+                      className="border-hairline bg-surface-2 rounded-card relative flex items-center gap-4 border p-4"
+                      data-testid="ticket"
+                    >
+                      {/* Ticket-stub notches. */}
+                      <span
+                        className="bg-surface absolute top-1/2 -left-2 h-4 w-4 -translate-y-1/2 rounded-full"
+                        aria-hidden
+                      />
+                      <span
+                        className="bg-surface absolute top-1/2 -right-2 h-4 w-4 -translate-y-1/2 rounded-full"
+                        aria-hidden
+                      />
+                      {/* White tile so the code scans on the dark theme. */}
+                      {qrCode && (
+                        /* eslint-disable-next-line @next/next/no-img-element -- inline SVG data URI */
+                        <img
+                          src={qrCode}
+                          alt={`QR code for ${t.section}, row ${t.row}, seat ${t.number}`}
+                          width={96}
+                          height={96}
+                          className="rounded-btn shrink-0 bg-white p-1"
+                        />
+                      )}
+                      <div className="border-hairline-strong flex flex-col gap-1 border-l border-dashed pl-4 text-sm">
+                        <span className="text-muted text-xs font-semibold tracking-[0.14em] uppercase">
+                          {t.cancelledAt
+                            ? 'Cancelled'
+                            : refundPending(t)
+                              ? 'Cancellation pending'
+                              : 'Admit one'}
+                        </span>
+                        <span className="text-ink font-semibold">
+                          {t.section} · Row {t.row} · Seat {t.number}
+                        </span>
+                        <span className="text-muted">{t.tierName}</span>
+                        {t.cancelledAt && t.priceCents > 0 && (
+                          <span className="text-success text-xs">
+                            {formatPrice(t.priceCents, order.currency)} refund confirmed
+                          </span>
+                        )}
+                        {refundPending(t) && (
+                          <span className="text-muted text-xs">
+                            Waiting for refund confirmation
+                          </span>
+                        )}
+                        {t.refundFailedAt && (
+                          <span className="text-danger text-xs">
+                            Refund failed. Your ticket is valid. Contact support.
+                          </span>
+                        )}
+                        {!t.cancellationRequestedAt &&
+                          t.cancellationSupported &&
+                          now < deadline && (
+                            <div className="mt-1 flex flex-col gap-1">
+                              <CancelTicket
+                                ticketId={t.id}
+                                amount={
+                                  t.priceCents > 0
+                                    ? formatPrice(t.priceCents, order.currency)
+                                    : undefined
+                                }
+                              />
+                              <span className="text-muted text-xs">
+                                Cancel by {formatEventDate(deadline)} (Singapore time)
+                              </span>
+                            </div>
+                          )}
+                      </div>
+                    </li>
+                  );
+                })}
               </ul>
               <p className="border-hairline text-muted border-t px-6 py-3 text-xs">
                 Order {order.id} · bought {formatEventDate(order.createdAt)}

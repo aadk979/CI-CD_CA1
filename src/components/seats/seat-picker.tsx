@@ -1,9 +1,10 @@
 'use client';
 
 import Link from 'next/link';
-import { useActionState, useMemo, useState } from 'react';
+import { useActionState, useMemo, useState, type CSSProperties } from 'react';
 import { holdSeatsAction, releaseSeatsAction, type HoldActionState } from '@/app/actions/holds';
 import { button } from '@/components/ui/styles';
+import { LAYOUT_COLUMNS, LAYOUT_ROWS } from '@/lib/event-layout';
 import { formatPrice } from '@/lib/format';
 import type { SeatMapSection } from '@/lib/seating';
 import { HoldCountdown } from './hold-countdown';
@@ -136,6 +137,35 @@ export function SeatPicker({
     );
   }
 
+  function seatButton(seatId: string, priced: boolean, position?: CSSProperties) {
+    const state = stateOf(seatId, priced);
+    const clickable =
+      interactive && (state === 'selected' || (state === 'available' && canPickMore));
+    const label = seats.get(seatId)!.label;
+    return (
+      <button
+        key={seatId}
+        type="button"
+        aria-label={label}
+        aria-pressed={state === 'selected'}
+        title={position ? label : undefined}
+        data-state={state}
+        data-seat
+        disabled={!clickable}
+        onClick={() => toggle(seatId)}
+        style={position}
+        className={`${position ? 'h-6 w-6' : 'h-3.5 w-3.5'} shrink-0 rounded-[3px] border transition duration-150 disabled:cursor-not-allowed ${SEAT_CLASS[state]}`}
+      />
+    );
+  }
+
+  function priceLabel(section: SeatMapSection) {
+    return section.price
+      ? `${section.price.tier} · ${formatPrice(section.price.cents, section.price.currency)}`
+      : 'Not on sale';
+  }
+
+  const positioned = sections.some((section) => section.positioned);
   const message = holding || releasing ? null : notice?.message;
   const messageOk = notice?.ok ?? false;
 
@@ -178,46 +208,66 @@ export function SeatPicker({
         >
           STAGE
         </div>
-        {sections.map((section) => (
-          <section key={section.id} aria-label={section.name} className="mx-auto">
-            <h3 className="text-ink mb-3 text-sm font-semibold">
-              {section.name}
-              <span className="text-muted ml-2 font-normal">
-                {section.price
-                  ? `${section.price.tier} · ${formatPrice(section.price.cents, section.price.currency)}`
-                  : 'Not on sale'}
-              </span>
-            </h3>
-            <div className="flex flex-col gap-0.5">
-              {section.rows.map((row) => (
-                <div key={row.label} className="flex items-center gap-0.5">
-                  <span className="text-muted w-7 shrink-0 pr-1 text-right font-mono text-[10px]">
-                    {row.label}
-                  </span>
-                  {row.seats.map((seat) => {
-                    const state = stateOf(seat.id, section.price !== null);
-                    const clickable =
-                      interactive &&
-                      (state === 'selected' || (state === 'available' && canPickMore));
-                    return (
-                      <button
-                        key={seat.id}
-                        type="button"
-                        aria-label={seats.get(seat.id)!.label}
-                        aria-pressed={state === 'selected'}
-                        data-state={state}
-                        data-seat
-                        disabled={!clickable}
-                        onClick={() => toggle(seat.id)}
-                        className={`h-3.5 w-3.5 shrink-0 rounded-[3px] border transition duration-150 disabled:cursor-not-allowed ${SEAT_CLASS[state]}`}
-                      />
-                    );
-                  })}
-                </div>
+        {positioned ? (
+          <div className="mx-auto flex min-w-max flex-col items-center gap-4">
+            <ul
+              className="text-body flex flex-wrap justify-center gap-x-4 gap-y-1 text-xs"
+              aria-label="Section prices"
+            >
+              {sections.map((section) => (
+                <li key={section.id}>
+                  <strong>{section.name}</strong> · {priceLabel(section)}
+                </li>
               ))}
+            </ul>
+            <div
+              className="grid gap-1"
+              style={{
+                gridTemplateColumns: `1.5rem repeat(${LAYOUT_COLUMNS}, 1.5rem)`,
+                gridTemplateRows: `repeat(${LAYOUT_ROWS}, 1.5rem)`,
+              }}
+            >
+              {Array.from({ length: LAYOUT_ROWS }, (_, row) => (
+                <span
+                  key={row}
+                  className="text-muted self-center text-center font-mono text-xs"
+                  style={{ gridColumn: 1, gridRow: row + 1 }}
+                >
+                  {String.fromCharCode(65 + row)}
+                </span>
+              ))}
+              {sections.flatMap((section) =>
+                section.rows.flatMap((row) =>
+                  row.seats.map((seat) =>
+                    seatButton(seat.id, section.price !== null, {
+                      gridColumn: seat.number + 1,
+                      gridRow: row.label.charCodeAt(0) - 64,
+                    }),
+                  ),
+                ),
+              )}
             </div>
-          </section>
-        ))}
+          </div>
+        ) : (
+          sections.map((section) => (
+            <section key={section.id} aria-label={section.name} className="mx-auto">
+              <h3 className="text-ink mb-3 text-sm font-semibold">
+                {section.name}
+                <span className="text-muted ml-2 font-normal">{priceLabel(section)}</span>
+              </h3>
+              <div className="flex flex-col gap-0.5">
+                {section.rows.map((row) => (
+                  <div key={row.label} className="flex items-center gap-0.5">
+                    <span className="text-muted w-7 shrink-0 pr-1 text-right font-mono text-[10px]">
+                      {row.label}
+                    </span>
+                    {row.seats.map((seat) => seatButton(seat.id, section.price !== null))}
+                  </div>
+                ))}
+              </div>
+            </section>
+          ))
+        )}
       </div>
 
       <div className="border-hairline-strong bg-surface-2/90 rounded-card shadow-mock sticky bottom-4 z-10 flex flex-col gap-3 border p-4 backdrop-blur-xl">

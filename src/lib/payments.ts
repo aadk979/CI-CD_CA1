@@ -106,3 +106,67 @@ export async function refundOwnedPayment(
   if (intent.metadata.userId !== userId || intent.status !== 'succeeded') return;
   await refundPayment(intent.id, stripe);
 }
+
+export interface TicketRefundRequest {
+  ticketId: string;
+  paymentRef: string;
+  amountCents: number;
+  currency: string;
+  requestedAt: Date;
+  refundRef: string | null;
+  now: Date;
+}
+
+export interface TicketRefund {
+  id: string | null;
+  status: 'succeeded' | 'pending' | 'failed';
+}
+
+/** Recover a refund after an interrupted response without issuing a second refund. */
+export async function settleTicketRefund(
+  { ticketId, paymentRef, amountCents, currency, requestedAt, refundRef, now }: TicketRefundRequest,
+  stripe: Stripe = getStripe(),
+): Promise<TicketRefund | null> {
+  const options = { timeout: 8_000, maxNetworkRetries: 1 };
+  const metadata = { tixqueue_ticket_id: ticketId };
+  let refund: Stripe.Refund | undefined;
+
+  if (refundRef) {
+    refund = await stripe.refunds.retrieve(refundRef, {}, options);
+  } else {
+    // Stripe may prune a request's idempotency key after 24 hours. Stop creating refunds
+    // conservatively before then and use the provider's records to recover the result.
+    if (now.getTime() - requestedAt.getTime() < 23 * 60 * 60 * 1000) {
+      refund = await stripe.refunds.create(
+        { payment_intent: paymentRef, amount: amountCents, metadata },
+        { ...options, idempotencyKey: `cancel-ticket-${ticketId}` },
+      );
+    } else {
+      for await (const candidate of stripe.refunds.list(
+        { payment_intent: paymentRef, limit: 100 },
+        options,
+      )) {
+        if (candidate.metadata?.tixqueue_ticket_id === ticketId) {
+          refund = candidate;
+          break;
+        }
+      }
+    }
+  }
+
+  if (!refund) return null;
+  const intentId =
+    typeof refund.payment_intent === 'string' ? refund.payment_intent : refund.payment_intent?.id;
+  if (
+    intentId !== paymentRef ||
+    refund.amount !== amountCents ||
+    refund.currency !== currency.toLowerCase() ||
+    refund.metadata?.tixqueue_ticket_id !== ticketId
+  ) {
+    throw new Error('Stripe refund does not match the ticket cancellation');
+  }
+  if (refund.status === 'succeeded') return { id: refund.id, status: 'succeeded' };
+  if (refund.status === 'failed' || refund.status === 'canceled')
+    return { id: refund.id, status: 'failed' };
+  return { id: refund.id, status: 'pending' };
+}

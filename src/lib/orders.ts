@@ -269,6 +269,10 @@ export interface OrderSummary {
     number: number;
     tierName: string;
     priceCents: number;
+    cancellationRequestedAt: Date | null;
+    cancelledAt: Date | null;
+    refundFailedAt: Date | null;
+    cancellationSupported: boolean;
   }[];
 }
 
@@ -282,6 +286,7 @@ export async function listOrders(prisma: PrismaClient, userId: string): Promise<
       createdAt: true,
       totalCents: true,
       currency: true,
+      paymentRef: true,
       event: {
         select: {
           slug: true,
@@ -295,6 +300,9 @@ export async function listOrders(prisma: PrismaClient, userId: string): Promise<
           id: true,
           tierName: true,
           priceCents: true,
+          cancellationRequestedAt: true,
+          cancelledAt: true,
+          refundFailedAt: true,
           seat: { select: { row: true, number: true, section: { select: { name: true } } } },
         },
       },
@@ -321,6 +329,10 @@ export async function listOrders(prisma: PrismaClient, userId: string): Promise<
         number: t.seat.number,
         tierName: t.tierName,
         priceCents: t.priceCents,
+        cancellationRequestedAt: t.cancellationRequestedAt,
+        cancelledAt: t.cancelledAt,
+        refundFailedAt: t.refundFailedAt,
+        cancellationSupported: t.priceCents === 0 || o.paymentRef.startsWith('pi_'),
       }))
       .sort(byPosition),
   }));

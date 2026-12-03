@@ -11,6 +11,7 @@ import { disconnectPrisma, getPrisma } from '@/lib/db';
 import { getEnv } from '@/lib/env';
 import type { ServerToClientEvents } from '@/lib/realtime';
 import { createRedis } from '@/lib/redis';
+import { processPendingCancellations, REFUND_POLL_INTERVAL_MS } from '@/lib/ticket-cancellations';
 import { logEmailSender } from '@/lib/order-email';
 import { admitFromAllQueues } from '@/lib/waiting-room';
 import { broadcastQueue, broadcastSeats } from '@/server/broadcast';
@@ -133,7 +134,26 @@ async function main() {
     { connection: createRedis() },
   );
 
-  const allWorkers = [systemWorker, holdsWorker, waitingRoomWorker, emailWorker];
+  const refundQueue = createQueue(QUEUE_NAMES.refunds, redis);
+  await refundQueue.upsertJobScheduler(
+    JOB_NAMES.reconcileRefunds,
+    { every: REFUND_POLL_INTERVAL_MS },
+    { name: JOB_NAMES.reconcileRefunds, opts: { removeOnComplete: true } },
+  );
+  const refundWorker = new Worker(
+    QUEUE_NAMES.refunds,
+    async (job) => {
+      if (job.name !== JOB_NAMES.reconcileRefunds)
+        throw new Error(`Unknown refund job "${job.name}"`);
+      await processPendingCancellations(getPrisma(), {
+        onReleased: ({ eventId, seatId }) =>
+          broadcastSeats(emitter, eventId, [seatId], 'available'),
+      });
+    },
+    { connection: createRedis() },
+  );
+
+  const allWorkers = [systemWorker, holdsWorker, waitingRoomWorker, emailWorker, refundWorker];
   for (const worker of allWorkers) {
     worker.on('failed', (job, err) => {
       console.error(`Job ${job?.name}#${job?.id} failed:`, err.message);
@@ -145,7 +165,12 @@ async function main() {
   const shutdown = async (signal: string) => {
     console.log(`${signal} received — draining worker`);
     await Promise.all(allWorkers.map((w) => w.close())); // waits for in-flight jobs
-    await Promise.all([systemQueue.close(), holdsQueue.close(), waitingRoomQueue.close()]);
+    await Promise.all([
+      systemQueue.close(),
+      holdsQueue.close(),
+      waitingRoomQueue.close(),
+      refundQueue.close(),
+    ]);
     await Promise.allSettled([redis.quit(), disconnectPrisma()]);
     process.exit(0);
   };

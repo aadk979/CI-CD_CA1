@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { DESCRIPTION_MAX, TIER_NAME_MAX, TITLE_MAX } from './config';
+import { resolveEventLayout, type EventLayout } from './event-layout';
 import { isValidId } from './holds';
 
 export { DESCRIPTION_MAX, TIER_NAME_MAX, TITLE_MAX };
@@ -29,6 +30,8 @@ export interface EventFormInput {
   venueId: string;
   startsAt: string;
   waitingRoom: boolean;
+  layoutMode?: string;
+  layoutData?: string;
   /** Keyed by section id. A blank price means "not on sale" for that section. */
   sections: Record<string, SectionPriceInput>;
 }
@@ -47,6 +50,7 @@ export interface EventFormData {
   startsAt: Date;
   waitingRoom: boolean;
   prices: SectionPrice[];
+  layout?: EventLayout;
 }
 
 /** Field name → first error. Section fields are `price.<sectionId>` / `tier.<sectionId>`. */
@@ -123,6 +127,7 @@ export function readEventForm(formData: FormData): EventFormInput {
     venueId: text('venueId'),
     startsAt: text('startsAt'),
     waitingRoom: formData.get('waitingRoom') === 'on',
+    ...(text('layoutMode') && { layoutMode: text('layoutMode'), layoutData: text('layoutData') }),
     sections,
   };
 }
@@ -152,6 +157,13 @@ export function validateEventForm(input: EventFormInput, now: Date = new Date())
   const startsAt = parseEventStart(input.startsAt);
   if (!startsAt) fieldErrors.startsAt = 'Enter a date and time';
   else if (startsAt <= now) fieldErrors.startsAt = 'The event must start in the future';
+
+  let layout: EventLayout | null = null;
+  if (input.layoutMode && input.layoutMode !== 'venue') {
+    layout = resolveEventLayout(input.layoutMode, input.layoutData ?? '');
+    if (!layout)
+      fieldErrors.layout = 'Choose a layout or place at least one seat in every custom section.';
+  }
 
   const entries = Object.entries(input.sections);
   const prices: SectionPrice[] = [];
@@ -190,6 +202,7 @@ export function validateEventForm(input: EventFormInput, now: Date = new Date())
       startsAt,
       waitingRoom: input.waitingRoom,
       prices,
+      ...(layout && { layout }),
     },
   };
 }
