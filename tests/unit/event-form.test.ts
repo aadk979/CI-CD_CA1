@@ -31,6 +31,33 @@ const errorsFor = (input: Partial<EventFormInput>) => {
   return result.ok ? {} : result.fieldErrors;
 };
 
+describe('event layouts', () => {
+  it('uses a known preset and derives its seats on the server', () => {
+    const result = validateEventForm(
+      {
+        ...valid,
+        layoutMode: 'theatre',
+        layoutData: '{"ignored":true}',
+        sections: { left: { price: '25', tier: '' } },
+      },
+      NOW,
+    );
+    expect(result.ok && result.data.layout?.seats).toHaveLength(168);
+  });
+
+  it('rejects invalid JSON and overlapping or out-of-bounds placements', () => {
+    const sections = [{ id: 'front', name: 'Front' }];
+    const seat = { x: 2, y: 1, sectionId: 'front' };
+    for (const layoutData of [
+      '{',
+      JSON.stringify({ sections, seats: [seat, seat] }),
+      JSON.stringify({ sections, seats: [{ ...seat, x: 20 }] }),
+    ]) {
+      expect(errorsFor({ layoutMode: 'custom', layoutData })).toHaveProperty('layout');
+    }
+  });
+});
+
 describe('isOrganiser', () => {
   it.each([
     [{ role: 'ORGANISER' as const }, true],

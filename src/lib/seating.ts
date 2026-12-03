@@ -30,6 +30,8 @@ export interface SeatMapSection {
   /** null when the section isn't priced (not on sale) for this event. */
   price: { tier: string; cents: number; currency: string } | null;
   rows: SeatMapRow[];
+  /** Event-specific seat numbers and row labels encode coordinates in the layout grid. */
+  positioned?: true;
 }
 
 export interface SeatMap {
@@ -131,8 +133,8 @@ export async function applyVenueLayout(
       });
     }
     const [sections, seats] = await Promise.all([
-      tx.section.count({ where: { venueId } }),
-      tx.seat.count({ where: { section: { venueId } } }),
+      tx.section.count({ where: { venueId, eventId: null } }),
+      tx.seat.count({ where: { section: { venueId, eventId: null } } }),
     ]);
     await tx.venue.update({ where: { id: venueId }, data: { capacity: seats } });
     return { sections, seats };
@@ -151,12 +153,22 @@ export async function getSeatMap(prisma: PrismaClient, slug: string): Promise<Se
       startsAt: true,
       status: true,
       waitingRoom: true,
+      layoutSections: {
+        orderBy: { sortOrder: 'asc' },
+        select: {
+          id: true,
+          code: true,
+          name: true,
+          seats: { select: { id: true, row: true, number: true } },
+        },
+      },
       venue: {
         select: {
           id: true,
           name: true,
           city: true,
           sections: {
+            where: { eventId: null },
             orderBy: [{ sortOrder: 'asc' }, { code: 'asc' }],
             select: {
               id: true,
@@ -175,7 +187,9 @@ export async function getSeatMap(prisma: PrismaClient, slug: string): Promise<Se
   const prices = new Map(event.priceTiers.map((p) => [p.sectionId, p]));
   let totalSeats = 0;
 
-  const sections = event.venue.sections.map((section): SeatMapSection => {
+  const positioned = event.layoutSections.length > 0;
+  const layoutSections = positioned ? event.layoutSections : event.venue.sections;
+  const sections = layoutSections.map((section): SeatMapSection => {
     const byRow = new Map<string, SeatMapSeat[]>();
     for (const seat of section.seats) {
       const row = byRow.get(seat.row) ?? [];
@@ -194,6 +208,7 @@ export async function getSeatMap(prisma: PrismaClient, slug: string): Promise<Se
       name: section.name,
       price: tier ? { tier: tier.name, cents: tier.priceCents, currency: tier.currency } : null,
       rows,
+      ...(positioned && { positioned: true }),
     };
   });
 

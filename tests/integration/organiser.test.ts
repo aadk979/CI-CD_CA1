@@ -79,6 +79,71 @@ describe('listVenues', () => {
 describe('createEvent (SCRUM-28)', () => {
   beforeEach(resetDatabase);
 
+  it('stores sparse seat positions per event and preserves the shared venue seating', async () => {
+    const ids = await setup();
+    const custom = await createEvent(
+      prisma,
+      form(ids.hall, {
+        title: 'Custom layout',
+        layout: {
+          sections: [
+            { id: 'front', name: 'Front' },
+            { id: 'side', name: 'Side' },
+          ],
+          seats: [
+            { x: 2, y: 0, sectionId: 'front' },
+            { x: 5, y: 0, sectionId: 'front' },
+            { x: 18, y: 5, sectionId: 'side' },
+          ],
+        },
+        prices: [{ sectionId: 'front', tierName: null, priceCents: 5000 }],
+      }),
+    );
+    if (!custom.ok) throw new Error('Expected a custom event');
+    const legacy = await createEvent(
+      prisma,
+      form(ids.hall, {
+        title: 'Shared layout',
+        prices: [{ sectionId: ids.floor, tierName: null, priceCents: 5000 }],
+      }),
+    );
+    if (!legacy.ok) throw new Error('Expected an ordinary event');
+
+    const map = await getSeatMap(prisma, custom.event.slug);
+    expect(map?.totalSeats).toBe(3);
+    expect(map?.sections).toMatchObject([
+      {
+        name: 'Front',
+        positioned: true,
+        price: { cents: 5000 },
+        rows: [{ label: 'A', seats: [{ number: 3 }, { number: 6 }] }],
+      },
+      {
+        name: 'Side',
+        positioned: true,
+        price: null,
+        rows: [{ label: 'F', seats: [{ number: 19 }] }],
+      },
+    ]);
+    expect((await getSeatMap(prisma, legacy.event.slug))?.totalSeats).toBe(9);
+    expect(
+      (await listVenues(prisma))
+        .find((venue) => venue.id === ids.hall)
+        ?.sections.map((section) => section.id),
+    ).toEqual([ids.floor, ids.balcony]);
+
+    await prisma.user.create({ data: { id: 'fan', name: 'Fan', email: 'fan@example.com' } });
+    await publishEvent(prisma, custom.event.id);
+    await publishEvent(prisma, legacy.event.id);
+    const customSeat = map!.sections[0].rows[0].seats[0].id;
+    expect(
+      await holdSeats(prisma, { eventId: legacy.event.id, userId: 'fan', seatIds: [customSeat] }),
+    ).toMatchObject({ ok: false, code: 'invalid' });
+    expect(
+      await holdSeats(prisma, { eventId: custom.event.id, userId: 'fan', seatIds: [customSeat] }),
+    ).toMatchObject({ ok: true });
+  });
+
   it('creates a DRAFT with its price tiers, naming blank tiers after the section', async () => {
     const ids = await setup();
     const result = await createEvent(

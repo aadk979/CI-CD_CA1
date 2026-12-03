@@ -27,6 +27,27 @@ async function grantOrganiser(email: string) {
 const inDays = (days: number) =>
   new Date(Date.now() + days * 86_400_000 + 8 * 3_600_000).toISOString().slice(0, 16);
 
+test('customizes a preset and previews the new seat position on the event', async ({ browser }) => {
+  const email = uniqueEmail();
+  const organiser = await signedInUser(browser, email);
+  await grantOrganiser(email);
+  await organiser.goto('/organiser/events/new');
+  await organiser.getByLabel('Title').fill(`Seating preview ${Date.now()}`);
+  await organiser.getByLabel('Starts at (Singapore time)').fill(inDays(70));
+  await organiser.getByLabel('Layout', { exact: true }).selectOption('theatre');
+  await organiser.getByRole('button', { name: 'Customize this preset' }).click();
+  await organiser.getByRole('button', { name: 'A1, empty', exact: true }).click();
+  await organiser.getByLabel('Stalls left price').fill('30');
+  await organiser.getByRole('button', { name: 'Save as draft' }).click();
+  await expect(organiser).toHaveURL(/\/organiser\?created=/);
+  const slug = new URL(organiser.url()).searchParams.get('created');
+  await organiser.goto(`/events/${slug}`);
+  await expect(organiser.getByTestId('draft-preview')).toBeVisible();
+  await expect(
+    organiser.getByRole('button', { name: 'Stalls left row A seat 1', exact: true }),
+  ).toHaveCSS('grid-column-start', '2');
+});
+
 test.describe('Organiser sign-up', () => {
   test('choosing "organiser" at registration lands in the back office', async ({ page }) => {
     await page.goto('/register');
