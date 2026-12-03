@@ -267,7 +267,10 @@ jobs:
     runs-on: ubuntu-latest
     needs: [test, e2e]
     if: always() && github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.PAGES_ENABLED == 'true'
+    # The test jobs gate releases. A Pages publishing failure should not block Lightsail CD.
+    continue-on-error: true
     permissions:
+      actions: read
       pages: write
       id-token: write
     concurrency:
@@ -296,7 +299,31 @@ jobs:
           EOF
       - uses: actions/configure-pages@v6
       - uses: actions/upload-pages-artifact@v5
+        id: pages_upload
         with:
           path: public
+      - name: Wait for the Pages artifact to appear in this run
+        timeout-minutes: 2
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PAGES_ARTIFACT_ID: ${{ steps.pages_upload.outputs.artifact_id }}
+        run: |
+          if [[ -z "$PAGES_ARTIFACT_ID" ]]; then
+            echo "::error::The Pages upload did not return an artifact ID"
+            exit 1
+          fi
+
+          for attempt in {1..10}; do
+            if gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=github-pages" \
+              --jq '.artifacts[] | select(.expired == false) | .id' |
+                grep -Fx -- "$PAGES_ARTIFACT_ID" > /dev/null; then
+              echo "Pages artifact $PAGES_ARTIFACT_ID is visible"
+              exit 0
+            fi
+            if (( attempt < 10 )); then sleep 3; fi
+          done
+
+          echo "::error::Pages artifact $PAGES_ARTIFACT_ID is not visible in this run"
+          exit 1
       - id: deployment
         uses: actions/deploy-pages@v5
